@@ -109,11 +109,50 @@ function fetchTestData(token, projectName,  organization, buildData) {
     return Promise.all(promises);
 }
 
+// Counts each test once per build, even if it was executed multiple times (e.g. reruns).
+// A test that both failed and passed within the same build is counted as flaky.
+function countDistinctOutcomes(groups) {
+    var counts = { Passed: 0, Flaky: 0, Failed: 0, NotExecuted: 0 };
+    var results = groups.flatMap(group => Array.isArray(group.results) ? group.results : []);
+
+    if(results.length === 0) {
+        var byOutcome = groups[0].resultsCountByOutcome;
+        counts.Passed = byOutcome?.Passed?.count ?? 0;
+        counts.Failed = byOutcome?.Failed?.count ?? 0;
+        counts.NotExecuted = byOutcome?.NotExecuted?.count ?? 0;
+        return counts;
+    }
+
+    var outcomesByTest = new Map();
+    results.forEach(result => {
+        var key = result.testCaseReferenceId ?? result.automatedTestName ?? result.testCaseTitle ?? `${result.testRun?.id}-${result.id}`;
+        if(!outcomesByTest.has(key)) {
+            outcomesByTest.set(key, new Set());
+        }
+        outcomesByTest.get(key).add(result.outcome);
+    });
+
+    outcomesByTest.forEach(outcomes => {
+        var passed = outcomes.has('Passed');
+        var failed = outcomes.has('Failed');
+        if(passed && failed) {
+            counts.Flaky++;
+        } else if(failed) {
+            counts.Failed++;
+        } else if(passed) {
+            counts.Passed++;
+        } else if(outcomes.has('NotExecuted')) {
+            counts.NotExecuted++;
+        }
+    });
+    return counts;
+}
+
 function getChartOptions(testResults, rowSpan) {
     var nonEmptyResults = testResults.filter(result => result.data.resultsForGroup && result.data.resultsForGroup.length > 0);
     nonEmptyResults.sort((a, b) => new Date(a.finishTime) - new Date(b.finishTime));
     var urls = nonEmptyResults.map(result => result.url);
-    var outcomes = nonEmptyResults.map(result => result.data.resultsForGroup[0].resultsCountByOutcome);
+    var outcomes = nonEmptyResults.map(result => countDistinctOutcomes(result.data.resultsForGroup));
     console.log(outcomes);
 
     var widgetWidthInPixels = $('#yourWidgetContainer').width();
@@ -133,17 +172,22 @@ function getChartOptions(testResults, rowSpan) {
         "series": [
             {
                 "name": "Passed",
-                "data": outcomes.map(outcome => outcome?.Passed?.count ?? 0),
+                "data": outcomes.map(outcome => outcome.Passed),
                 "color": "#207752"
             },
             {
+                "name": "Flaky",
+                "data": outcomes.map(outcome => outcome.Flaky),
+                "color": "#FF8C00"
+            },
+            {
                 "name": "Failed",
-                "data": outcomes.map(outcome => outcome?.Failed?.count ?? 0),
+                "data": outcomes.map(outcome => outcome.Failed),
                 "color": "#FF0000"
             },
             {
                 "name": "Not executed",
-                "data": outcomes.map(outcome => outcome?.NotExecuted?.count ?? 0),
+                "data": outcomes.map(outcome => outcome.NotExecuted),
                 "color": "#909090"
             }
         ],
